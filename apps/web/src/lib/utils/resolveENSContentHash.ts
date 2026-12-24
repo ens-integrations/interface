@@ -1,32 +1,33 @@
-import { ensure0xHex } from '@universe/encoding'
-import {
-  type Address,
-  createContract,
-  ensPublicResolverAbi,
-  ensRegistrarAbi,
-  type JsonRpcProvider,
-  namehash,
-} from '~/chains'
-import { safeNamehash } from '~/utils/safeNamehash'
+import { ENS_TUNNELING_BATCH_GATEWAY } from 'uniswap/src/features/ens/constants'
+import type { JsonRpcProvider } from '~/chains'
 
-const REGISTRAR_ADDRESS = '0x00000000000C2E074eC69A0dFb2997BA6C7d2e1e' as const
-
-function resolverContract(resolverAddress: Address, provider: JsonRpcProvider) {
-  return createContract({ address: resolverAddress, abi: ensPublicResolverAbi, provider })
-}
+/** Selector for the ENS resolver's `contenthash(bytes32)` */
+const CONTENTHASH_SELECTOR = '0xbc1c58d1'
 
 /**
- * Fetches and decodes the result of an ENS contenthash lookup on mainnet to a URI
+ * Fetches the raw (still encoded) contenthash for an ENS name on mainnet.
+ *
+ * `provider.getResolver` is patched to go through the ENS Universal Resolver, see patches/@ethersproject%2Fproviders@5.7.2.patch
  * @param ensName to resolve
  * @param provider provider to use to fetch the data
  */
 export async function resolveENSContentHash(ensName: string, provider: JsonRpcProvider): Promise<string> {
-  const hash = safeNamehash(namehash, ensName)
-  if (!hash) {
-    throw new Error(`Invalid ENS name: ${ensName}`)
+  // Set ENS V2 tunneling batch gateway for CCIP-read tunneling for universal resolver
+  const withTunnel = provider as JsonRpcProvider & {
+    setTunnelingBatchGateways?: (urls: string[]) => void
   }
-  const node = ensure0xHex(hash)
-  const registrar = createContract({ address: REGISTRAR_ADDRESS, abi: ensRegistrarAbi, provider })
-  const resolverAddress = await registrar.read.resolver([node])
-  return resolverContract(resolverAddress, provider).read.contenthash([node])
+  withTunnel.setTunnelingBatchGateways?.([ENS_TUNNELING_BATCH_GATEWAY])
+
+  const resolver = await provider.getResolver(ensName)
+  if (!resolver) {
+    throw new Error(`No ENS resolver found for: ${ensName}`)
+  }
+
+  // `getContentHash` returns a decoded URI and rejects DNSLink-style ipns hashes, which `contenthashToUri` supports.
+  // `_fetchBytes` returns the raw bytes, and handles wildcard resolvers and CCIP-read.
+  const contentHash = await resolver._fetchBytes(CONTENTHASH_SELECTOR)
+  if (!contentHash) {
+    throw new Error(`No contenthash found for: ${ensName}`)
+  }
+  return contentHash
 }
